@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fast Safety App</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            background-color: #f0f2f5;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            padding: 2rem;
+            border-radius: 15px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            max-width: 400px;
+            width: 100%;
+        }
+
+        h1 { margin-top: 0; color: #333; text-align: center; }
+        p { text-align: center; color: #666; font-size: 0.9rem; }
+        
+        input {
+            width: 90%;
+            padding: 12px;
+            margin: 10px 0;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            font-size: 1rem;
+            box-sizing: border-box;
+        }
+
+        .status { text-align: center; margin: 15px 0; font-weight: bold; color: #666; }
+        
+        button {
+            width: 100%;
+            padding: 15px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 50px;
+            font-size: 1rem;
+            cursor: pointer;
+            margin-top: 10px;
+        }
+        button:hover { background-color: #0056b3; }
+        button.stop { background-color: #dc3545; }
+
+        /* STORAGE LIST */
+        .storage-list {
+            margin-top: 20px;
+            border-top: 1px solid #eee;
+            padding-top: 10px;
+        }
+        .storage-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px;
+            background: #f9f9f9;
+            margin-bottom: 5px;
+            border-radius: 5px;
+            font-size: 0.9rem;
+        }
+        .play-btn {
+            width: auto;
+            padding: 5px 15px;
+            font-size: 0.8rem;
+            background-color: #28a745;
+            margin: 0;
+        }
+
+        /* EMERGENCY UI */
+        body.emergency { background-color: #ffcccc; }
+        .alert-box {
+            display: none;
+            background: white;
+            border: 2px solid red;
+            padding: 20px;
+            border-radius: 10px;
+            margin-top: 20px;
+            text-align: center;
+            animation: pulse 1s infinite;
+        }
+        @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,0,0, 0.4); } 70% { box-shadow: 0 0 0 10px rgba(255,0,0, 0); } 100% { box-shadow: 0 0 0 0 rgba(255,0,0, 0); } }
+
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <!-- 1. SETUP SCREEN -->
+    <div id="setupContainer" class="container">
+        <h1>🛡️ Safety Setup</h1>
+        <p>Enter your Emergency Contact (with Country Code)</p>
+        <input type="tel" id="phoneInput" placeholder="e.g. 15551234567" />
+        <p style="font-size: 0.7rem; color: #888;">Numbers only (e.g. 1 for USA, 91 for India)</p>
+        <button onclick="enterApp()">Save & Start</button>
+    </div>
+
+    <!-- 2. MONITOR SCREEN -->
+    <div id="monitorContainer" class="container hidden">
+        <h1>🛡️ Safety App</h1>
+        <p>Emergency Contact: <span id="displayNumber" style="font-weight:bold; color:#007bff;"></span></p>
+        
+        <div class="status" id="status">Status: Inactive</div>
+        
+        <button id="toggleBtn" onclick="toggleListening()">Start Monitoring</button>
+
+        <!-- LOCAL STORAGE EVIDENCE LIST -->
+        <div class="storage-list">
+            <h4>📂 Saved Audio Evidence (Local)</h4>
+            <p style="font-size:0.7rem; color:#d00000;">Audio is saved locally but not sent via WhatsApp link.</p>
+            <div id="evidenceList">
+                <p style="font-size:0.8rem; color:#888;">No evidence saved yet.</p>
+            </div>
+        </div>
+
+        <div id="alertBox" class="alert-box">
+            <h2>⚠️ EMERGENCY</h2>
+            <p id="processLog">Processing...</p>
+        </div>
+    </div>
+
+    <script>
+        // --- VARIABLES ---
+        let emergencyNumber = "";
+        let isListening = false;
+        let recognition;
+        let mediaRecorder;
+        let audioBlob = null;
+        let db;
+
+        // --- INDEXEDDB SETUP ---
+        const DB_NAME = "SafetyAppDB";
+        const STORE_NAME = "audio_evidence";
+
+        const request = indexedDB.open(DB_NAME, 1);
+
+        request.onupgradeneeded = (e) => {
+            db = e.target.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+                db.createObjectStore(STORE_NAME, { keyPath: "id", autoIncrement: true });
+            }
+        };
+
+        request.onsuccess = (e) => {
+            db = e.target.result;
+            loadEvidence(); 
+        };
+
+        function saveAudioToDB(blob) {
+            const transaction = db.transaction([STORE_NAME], "readwrite");
+            const store = transaction.objectStore(STORE_NAME);
+            const record = {
+                audio: blob,
+                date: new Date().toLocaleString()
+            };
+            store.add(record);
+            transaction.oncomplete = () => loadEvidence();
+        }
+
+        function loadEvidence() {
+            const list = document.getElementById('evidenceList');
+            list.innerHTML = "";
+            if(!db) return;
+            
+            const transaction = db.transaction([STORE_NAME], "readonly");
+            const store = transaction.objectStore(STORE_NAME);
+            const request = store.getAll();
+
+            request.onsuccess = () => {
+                if (request.result.length === 0) {
+                    list.innerHTML = '<p style="font-size:0.8rem; color:#888;">No evidence saved yet.</p>';
+                    return;
+                }
+                request.result.reverse().forEach(item => {
+                    const url = URL.createObjectURL(item.audio);
+                    const div = document.createElement('div');
+                    div.className = 'storage-item';
+                    div.innerHTML = `
+                        <span>${item.date}</span>
+                        <button class="play-btn" onclick="playAudio('${url}')">▶ Play</button>
+                    `;
+                    list.appendChild(div);
+                });
+            };
+        }
+
+        // --- 1. SETUP LOGIC ---
+        function enterApp() {
+            const inputVal = document.getElementById('phoneInput').value.trim();
+            emergencyNumber = inputVal.replace(/\D/g, '');
+
+            if (emergencyNumber.length < 7) {
+                alert("Please enter a valid phone number with country code.");
+                return;
+            }
+
+            document.getElementById('setupContainer').classList.add('hidden');
+            document.getElementById('monitorContainer').classList.remove('hidden');
+            document.getElementById('displayNumber').innerText = emergencyNumber;
+        }
+
+        // --- 2. MONITORING LOGIC ---
+        function initSpeech() {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRecognition) return alert("Use Chrome");
+            recognition = new SpeechRecognition();
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            recognition.onresult = (e) => {
+                const txt = Array.from(e.results).map(r => r[0].transcript).join('');
+                if (txt.toUpperCase().includes("HELP")) triggerEmergency();
+            };
+            recognition.onend = () => { if(isListening) recognition.start(); };
+        }
+
+        function initShake() {
+            let lastX, lastY, lastZ, lastT = 0;
+            if(!window.DeviceMotionEvent) return;
+            window.addEventListener('devicemotion', (e) => {
+                if(!isListening) return;
+                let curr = e.accelerationIncludingGravity;
+                let t = new Date().getTime();
+                if((t - lastT) > 100) {
+                    let speed = Math.abs(curr.x+curr.y+curr.z - lastX-lastY-lastZ) / (t-lastT) * 10000;
+                    if(speed > 20) triggerEmergency();
+                    lastX=curr.x; lastY=curr.y; lastZ=curr.z; lastT=t;
+                }
+            });
+        }
+
+        function toggleListening() {
+            if (!isListening) {
+                initSpeech();
+                initShake();
+                recognition.start();
+                isListening = true;
+                document.getElementById('toggleBtn').innerText = "Stop Monitoring";
+                document.getElementById('toggleBtn').classList.add('stop');
+                document.getElementById('status').innerText = "Status: 🎙️ Active (Voice/Shake)";
+                document.getElementById('status').style.color = "green";
+            } else {
+                recognition.stop();
+                isListening = false;
+                document.getElementById('toggleBtn').innerText = "Start Monitoring";
+                document.getElementById('toggleBtn').classList.remove('stop');
+                document.getElementById('status').innerText = "Status: Inactive";
+                document.getElementById('status').style.color = "#666";
+            }
+        }
+
+        // --- 3. EMERGENCY & AUTO-OPEN ---
+        function triggerEmergency() {
+            isListening = false;
+            recognition.stop();
+            
+            document.body.classList.add('emergency');
+            document.getElementById('alertBox').style.display = 'block';
+            document.getElementById('toggleBtn').style.display = 'none';
+
+            // 1. Record Audio (for local storage)
+            navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+                mediaRecorder = new MediaRecorder(stream);
+                let chunks = [];
+                mediaRecorder.ondataavailable = e => chunks.push(e.data);
+                mediaRecorder.onstop = () => {
+                    audioBlob = new Blob(chunks, { type: 'audio/webm' });
+                    stream.getTracks().forEach(t => t.stop());
+                    saveAudioToDB(audioBlob); // Save locally
+                };
+                mediaRecorder.start();
+                setTimeout(() => mediaRecorder.stop(), 5000); // 5s recording
+            });
+
+            // 2. Get Location & Send Direct Link
+            sendDirectWhatsAppAlert();
+        }
+
+        async function sendDirectWhatsAppAlert() {
+            document.getElementById('processLog').innerText = "Getting Location...";
+
+            // Get Location
+            let locationText = "Location unavailable";
+            if (navigator.geolocation) {
+                await new Promise((resolve) => {
+                    navigator.geolocation.getCurrentPosition(pos => {
+                        locationText = `https://maps.google.com/?q=${pos.coords.latitude},${pos.coords.longitude}`;
+                        resolve();
+                    }, () => resolve());
+                });
+            }
+
+            document.getElementById('processLog').innerText = "Opening WhatsApp...";
+            
+            // 3. Direct wa.me Link (FASTEST METHOD)
+            // This opens the chat directly with the message. User just hits Send.
+            const msg = `🆘 EMERGENCY! I need help. Location: ${locationText}`;
+            const url = `https://wa.me/${emergencyNumber}?text=${encodeURIComponent(msg)}`;
+            
+            // Small delay to ensure UI updates before switching tabs
+            setTimeout(() => {
+                window.open(url, '_blank');
+                document.getElementById('processLog').innerText = "WhatsApp Opened. Please tap Send.";
+            }, 1000);
+        }
+
+        function playAudio(url) {
+            new Audio(url).play();
+        }
+    </script>
+</body>
+</html>
